@@ -1,0 +1,1 @@
+Cast: Remy = August Vane. Girlscout T Masuyama = Samara. James = the Driver (replaced The Boss, who turned out to be a fedora tourist). Swat = enemy skin. All Adobe Mixamo characters via the GbotHQ/mixamo-characters mirror on Hugging Face; standard Mixamo skeleton, driven by the pooled animation clips.

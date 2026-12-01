@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>phone-fps — game</title>
+<!-- Three.js is loaded as an ES module via an import map (no build step).
+     This is what lets game.js import GLTFLoader etc. from three/addons.
+     NOTE: module scripts require serving over http — opening this file
+     via file:// will NOT work. Always go through server.js. -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.152.2/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.152.2/examples/jsm/"
+  }
+}
+</script>
+<style>
+  html, body { margin:0; padding:0; overflow:hidden; background:#000; height:100%;
+    font-family: 'Segoe UI', system-ui, sans-serif; color:#fff; }
+  #game-canvas { position:fixed; inset:0; }
+
+  /* Subtle vignette + scanlines over the 3D view (pure CSS, no post-processing) */
+  #vignette { position:fixed; inset:0; pointer-events:none; z-index:3;
+    background:
+      repeating-linear-gradient(0deg, rgba(255,255,255,.018) 0 1px, transparent 1px 3px),
+      radial-gradient(ellipse at center, transparent 52%, rgba(0,0,0,.42) 100%); }
+
+  /* Film grain: background tile + opacity are set from game.js
+     (GRAIN_* knobs); this rule only places the layer. */
+  #grain { position:fixed; inset:0; pointer-events:none; z-index:3; opacity:0; }
+
+  /* ---------- HUD ---------- */
+  #hud { position:fixed; inset:0; pointer-events:none; z-index:5; }
+
+  /* Crosshair built from ticks + corner brackets; JS only scales
+     the whole element (bloom) to mirror the live hip-fire spread */
+  #crosshair { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+    width:46px; height:46px; }
+  #crosshair span { position:absolute; background:rgba(255,255,255,.92);
+    box-shadow:0 0 3px rgba(0,0,0,.85); }
+  #crosshair .tick.l { left:2px;  top:50%; width:12px; height:2px; transform:translateY(-50%); }
+  #crosshair .tick.r { right:2px; top:50%; width:12px; height:2px; transform:translateY(-50%); }
+  #crosshair .tick.t { top:2px;  left:50%; width:2px; height:12px; transform:translateX(-50%); }
+  #crosshair .tick.b { bottom:2px; left:50%; width:2px; height:12px; transform:translateX(-50%); }
+  #crosshair .corner { width:9px; height:9px; background:transparent; box-shadow:none; }
+  #crosshair .corner.tl { left:0; top:0; border-left:2px solid rgba(255,255,255,.5); border-top:2px solid rgba(255,255,255,.5); }
+  #crosshair .corner.tr { right:0; top:0; border-right:2px solid rgba(255,255,255,.5); border-top:2px solid rgba(255,255,255,.5); }
+  #crosshair .corner.bl { left:0; bottom:0; border-left:2px solid rgba(255,255,255,.5); border-bottom:2px solid rgba(255,255,255,.5); }
+  #crosshair .corner.br { right:0; bottom:0; border-right:2px solid rgba(255,255,255,.5); border-bottom:2px solid rgba(255,255,255,.5); }
+  #crosshair::after { content:''; position:absolute; left:50%; top:50%; width:3px; height:3px;
+    border-radius:50%; background:#fff; transform:translate(-50%,-50%); box-shadow:0 0 3px #000; }
+
+  #hitmarker { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%) rotate(45deg);
+    font-size:30px; font-weight:700; color:#fff; opacity:0; text-shadow:0 0 5px #000; }
+  #hitmarker.headshot { color:#ff4747; }
+  #hitmarker.kill { font-size:46px; color:#ffd54f; }
+  #hitmarker.headshot.kill { color:#ff7043; }
+
+  /* Floating "+100" score popups under the crosshair */
+  #score-popups { position:absolute; left:50%; top:56%; transform:translateX(-50%); text-align:center; }
+  #score-popups .pop { font-size:22px; font-weight:800; letter-spacing:1px; color:#ffd54f;
+    text-shadow:0 2px 4px #000; animation:popup .9s ease-out forwards; }
+  @keyframes popup {
+    0% { opacity:0; transform:translateY(8px) scale(.8); }
+    18% { opacity:1; transform:translateY(0) scale(1); }
+    100% { opacity:0; transform:translateY(-28px) scale(1.05); }
+  }
+
+  #bottom-right { position:absolute; right:28px; bottom:22px; text-align:right; }
+  #ammo { font-size:46px; font-weight:800; letter-spacing:1px; text-shadow:0 2px 6px #000; }
+  #ammo.low { color:#ff5252; animation:ammo-pulse .5s ease-in-out infinite alternate; }
+  @keyframes ammo-pulse { from { transform:scale(1); } to { transform:scale(1.07); } }
+  #ammo-label { font-size:12px; letter-spacing:3px; opacity:.8; }
+  #reload-hint { font-size:14px; letter-spacing:1px; color:#ffd54f; height:18px; }
+
+  #top-center { position:absolute; left:50%; top:14px; transform:translateX(-50%); text-align:center; }
+  #timer { font-size:30px; font-weight:800; letter-spacing:3px; text-shadow:0 2px 6px #000; }
+  #countdown { position:fixed; inset:0; display:none; z-index:40; pointer-events:none;
+    font-size:180px; font-weight:900; letter-spacing:4px; color:#f5efe0; text-align:center;
+    line-height:100vh; text-shadow:0 6px 40px rgba(0,0,0,.85), 0 0 90px rgba(185,146,86,.45); }
+  #score { font-size:15px; letter-spacing:2px; opacity:.95; }
+
+  /* CoD-style compass bar (game-feel pass): a scrolling heading strip
+     under the timer. JS translates #compass-strip by the player's yaw;
+     ticks/labels are built in game.js. Edges fade via the mask. */
+  #compass { position:absolute; left:50%; top:60px; transform:translateX(-50%);
+    width:440px; height:26px; overflow:hidden;
+    background:linear-gradient(180deg, rgba(0,0,0,.38), rgba(0,0,0,.18));
+    border-bottom:1px solid rgba(255,255,255,.28);
+    -webkit-mask-image:linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
+            mask-image:linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent); }
+  #compass-strip { position:absolute; left:0; top:0; height:100%; will-change:transform; }
+  #compass-strip .ctick { position:absolute; top:0; width:1px; height:7px; background:rgba(255,255,255,.55); }
+  #compass-strip .ctick.major { height:11px; background:rgba(255,255,255,.9); }
+  #compass-strip .clab { position:absolute; top:9px; transform:translateX(-50%);
+    font-size:11px; font-weight:700; letter-spacing:1px; color:rgba(255,255,255,.92);
+    text-shadow:0 1px 3px #000; white-space:nowrap; }
+  #compass-strip .clab.cardinal { color:#ffd54f; font-size:12px; }
+  #compass::after { content:''; position:absolute; left:50%; top:0; width:2px; height:9px;
+    background:#ff4747; transform:translateX(-50%); box-shadow:0 0 4px rgba(0,0,0,.8); }
+  #compass-deg { position:absolute; left:50%; top:88px; transform:translateX(-50%);
+    font-size:11px; font-weight:600; letter-spacing:2px; color:rgba(255,255,255,.85);
+    text-shadow:0 1px 3px #000; }
+  .in-cine #compass, .in-cine #compass-deg { display:none !important; }
+
+  /* Minimap (game-feel pass, realism gap #6): north-up, player-centred
+     canvas under the controller status. JS (game.js) redraws it at
+     10 Hz — red dots = live bots, pale dots = Vane/Samara, gold
+     diamond = current story objective (edge-clamped). */
+  #minimap { position:absolute; left:28px; top:52px; width:148px; height:148px;
+    border:1px solid rgba(255,255,255,.35); border-radius:4px;
+    background:rgba(4,8,4,.55); box-shadow:0 2px 10px rgba(0,0,0,.45); }
+  .in-cine #minimap { display:none !important; }
+
+  #killfeed { position:absolute; right:28px; top:16px; text-align:right; font-size:14px; }
+  #killfeed div { background:rgba(0,0,0,.45); padding:3px 8px; margin-bottom:4px; border-radius:3px;
+    border-right:3px solid #8bc34a; }
+
+  #health-wrap { position:absolute; left:28px; bottom:22px; width:220px; }
+  #health-bar-bg { height:12px; background:rgba(0,0,0,.5); border:1px solid rgba(255,255,255,.5); }
+  #health-bar { height:100%; width:100%; background:linear-gradient(90deg, #558b2f, #9ccc65); }
+  #health-label { font-size:12px; letter-spacing:3px; margin-bottom:4px; opacity:.85; }
+
+  /* Shield bar (playtest-fix pass): steel blue, sits above the
+     health bar, hidden entirely at 0 shield (JS toggles display) */
+  #shield-wrap { display:none; height:8px; margin-bottom:5px; background:rgba(0,0,0,.5);
+    border:1px solid rgba(159,194,232,.65); }
+  #shield-bar { height:100%; width:0%; background:linear-gradient(90deg, #3d9be9, #bfe3ff); box-shadow:0 0 9px rgba(110,190,255,.85); }
+
+  /* Tac-sprint stamina sliver under the health bar (Movement v2) */
+  #stamina-wrap { height:5px; margin-top:5px; background:rgba(0,0,0,.45); border:1px solid rgba(255,255,255,.28); }
+  #stamina-bar { height:100%; width:100%; background:linear-gradient(90deg, #4fc3f7, #b3e5fc); }
+
+  #status { position:absolute; left:28px; top:16px; font-size:12px; letter-spacing:1px; text-transform:uppercase;
+    background:rgba(0,0,0,.45); padding:5px 10px; border-radius:3px; }
+  #status .ok { color:#8bc34a; } #status .wait { color:#ffd54f; }
+
+  #damage-flash { position:fixed; inset:0; background:radial-gradient(transparent 60%, rgba(255,200,0,.35));
+    opacity:0; pointer-events:none; z-index:4; transition:opacity .5s ease-out; }
+
+  /* Low-health BLOOD screen (strengthened in the playtest-fix
+     pass): layered, uneven radial gradients — deep red pooling at
+     the corners and bottom like blood on the lens, closing toward
+     the centre. JS scales the opacity on a severity curve (faint
+     at 35 HP, heavy below 15); regen fades it back out. */
+  #low-health { position:fixed; inset:0; pointer-events:none; z-index:4; opacity:0;
+    background:
+      radial-gradient(ellipse 60% 42% at 12% 4%, rgba(122,2,0,.55), transparent 70%),
+      radial-gradient(ellipse 55% 40% at 88% 6%, rgba(122,2,0,.5), transparent 70%),
+      radial-gradient(ellipse 90% 55% at 50% 112%, rgba(96,0,0,.6), transparent 72%),
+      radial-gradient(ellipse at center, transparent 38%, rgba(158,8,4,.42) 76%, rgba(74,0,0,.88) 100%); }
+
+  /* Suppression vignette (layer 17): a NEUTRAL dark tightening —
+     deliberately not red (red = damage/low-health). JS drives the
+     opacity from the player's suppression level as enemy rounds
+     crack past or slam into nearby cover. */
+  #suppressed { position:fixed; inset:0; pointer-events:none; z-index:4; opacity:0;
+    background: radial-gradient(ellipse at center, transparent 50%, rgba(12,10,8,.5) 86%, rgba(6,5,4,.78) 100%); }
+
+  /* Directional damage arc: a red ring segment centred on screen;
+     JS rotates it to the shooter's bearing and fades it (~0.6s).
+     The mask keeps only the ring band visible. */
+  #dmg-dir { position:fixed; left:50%; top:50%; width:180px; height:180px; pointer-events:none;
+    z-index:5; opacity:0; transform:translate(-50%,-50%);
+    background:conic-gradient(from -32deg at 50% 50%, transparent 0deg, rgba(255,45,30,.9) 10deg, rgba(255,45,30,.9) 54deg, transparent 64deg);
+    -webkit-mask-image:radial-gradient(circle, transparent 57%, #000 61%, #000 74%, transparent 78%);
+            mask-image:radial-gradient(circle, transparent 57%, #000 61%, #000 74%, transparent 78%); }
+
+  /* ADS scope vignette: JS drives opacity from the ADS blend (game.js) */
+  #scope-vignette { position:fixed; inset:0; pointer-events:none; z-index:4; opacity:0;
+    background: radial-gradient(circle at center, transparent 34%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.96) 100%); }
+
+  /* Rifle scope lens (rifle ADS only): the world shows through a
+     circular lens — near-black outside it, a faint glass tint + sheen
+     inside, thin crosshair lines and a centre dot in the glass.
+     The lines are drawn full-screen but in near-black, so they only
+     read inside the lit lens. JS drives opacity from the ADS blend. */
+  #scope-lens { position:fixed; inset:0; pointer-events:none; z-index:5; opacity:0;
+    background:
+      radial-gradient(circle at center, rgba(255,42,32,.95) 0 2.2px, rgba(255,60,40,.38) 3.4px, transparent 5px),
+      linear-gradient(115deg, rgba(170,205,225,.10), transparent 46%),
+      radial-gradient(circle at center, rgba(140,180,200,.07) 0 29.4vmin, rgba(225,238,242,.30) 29.9vmin, rgba(0,0,0,.55) 30.5vmin, rgba(0,0,0,.985) 32vmin); }
+  #scope-lens::before, #scope-lens::after { content:''; position:absolute; background:rgba(5,5,5,.85);
+    box-shadow:0 0 1px rgba(255,255,255,.18); }
+  #scope-lens::before { left:50%; top:0; width:2px; height:100%; transform:translateX(-1px); }
+  #scope-lens::after { top:50%; left:0; height:2px; width:100%; transform:translateY(-1px); }
+
+  /* Riflescope reticle detail (survival pass): mil-hash ticks along
+     both crosshair lines inside the lens + degree numerals beside
+     the horizontal ticks. The tick strips are exactly 8 periods
+     wide (59.8vmin = the lens diameter), so a tick lands dead
+     centre and every 7.475vmin outward; numerals sit at 1/2/3
+     periods, labelled 10 / 20 / 30 like a real reticle. */
+  #scope-reticle { position:absolute; inset:0; }
+  #scope-reticle .mil-h { position:absolute; left:50%; top:50%; width:59.8vmin; height:11px;
+    transform:translate(-50%,-50%);
+    background:repeating-linear-gradient(90deg, rgba(8,8,8,.75) 0 2px, transparent 2px 7.475vmin); }
+  #scope-reticle .mil-v { position:absolute; left:50%; top:50%; width:11px; height:59.8vmin;
+    transform:translate(-50%,-50%);
+    background:repeating-linear-gradient(180deg, rgba(8,8,8,.75) 0 2px, transparent 2px 7.475vmin); }
+  #scope-reticle .mil-num { position:absolute; top:calc(50% + 10px); transform:translateX(-50%);
+    font-size:10px; font-weight:600; letter-spacing:.5px; color:rgba(8,8,8,.7); }
+  #scope-reticle .mil-num.p1 { left:calc(50% + 7.475vmin); }
+  #scope-reticle .mil-num.p2 { left:calc(50% + 14.95vmin); }
+  #scope-reticle .mil-num.p3 { left:calc(50% + 22.425vmin); }
+  #scope-reticle .mil-num.m1 { left:calc(50% - 7.475vmin); }
+  #scope-reticle .mil-num.m2 { left:calc(50% - 14.95vmin); }
+  #scope-reticle .mil-num.m3 { left:calc(50% - 22.425vmin); }
+
+  /* ---------- overlays ---------- */
+  .overlay { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center;
+    justify-content:center; background:rgba(10,14,8,.78); z-index:10; text-align:center; padding:20px; }
+  .overlay h1 { font-size:44px; margin:0 0 6px; letter-spacing:6px; color:#c5e1a5; }
+  .overlay p { max-width:560px; line-height:1.55; color:#e8e8e8; }
+  .overlay button { margin-top:16px; font-size:18px; padding:12px 30px; border:0; border-radius:6px;
+    background:#558b2f; color:#fff; cursor:pointer; letter-spacing:1px; }
+  .overlay button:hover { background:#689f38; }
+  .overlay .ghost-btn { background:transparent; border:1px solid rgba(255,255,255,.45); margin-top:10px; }
+  .overlay .ghost-btn:hover { background:rgba(255,255,255,.12); }
+  .overlay .subtitle { letter-spacing:7px; color:#ffd54f; font-size:15px; margin:0 0 14px; text-transform:uppercase; }
+  .overlay code { background:rgba(255,255,255,.12); padding:1px 6px; border-radius:3px; }
+  /* Letterbox bars: HOME backdrop only (JS toggles via setLetterbox);
+     below the overlay (z 10) so the title/PLAY sit over the bars. */
+  .letterbox { position:fixed; left:0; right:0; height:7vh; background:#000; z-index:9; transition:height .7s cubic-bezier(.4,0,.2,1); }
+  /* Layer 12: full-screen fade for scene hand-offs + the MW-style
+     chapter title card (location stamp, no invented facts). */
+  #fade { position:fixed; inset:0; background:#000; z-index:11; opacity:0; pointer-events:none; transition:opacity .15s ease; }
+  #titlecard { position:fixed; left:50%; top:33%; transform:translate(-50%,-50%); z-index:10; display:none; opacity:0; transition:opacity .8s ease; text-align:center; pointer-events:none; }
+  #titlecard .tc-chap { color:#ffd54f; font-size:14px; letter-spacing:7px; text-transform:uppercase; margin-bottom:12px; text-shadow:0 2px 10px rgba(0,0,0,.9); }
+  #titlecard .tc-name { color:#fff; font-size:46px; font-weight:600; letter-spacing:11px; text-transform:uppercase; text-shadow:0 3px 18px rgba(0,0,0,.92); }
+  #objective { position:fixed; top:15vh; left:50%; transform:translateX(-50%); z-index:8; display:none; color:#ffd54f; font-size:19px; letter-spacing:4px; font-weight:600; text-transform:uppercase; text-shadow:0 2px 10px rgba(0,0,0,.85); white-space:nowrap; }
+  #subtitle { position:fixed; bottom:11vh; left:50%; transform:translateX(-50%); z-index:8; display:none; max-width:72vw; text-align:center; color:#fff; font-size:20px; line-height:1.45; text-shadow:0 2px 8px rgba(0,0,0,.95); padding:10px 26px 12px; border-radius:6px; background:radial-gradient(ellipse at center, rgba(0,0,0,.42) 0%, rgba(0,0,0,0) 72%); animation:subIn .28s ease; }
+  @keyframes subIn { from { opacity:0; } to { opacity:1; } }
+  #subtitle .sub-who { display:block; color:#ffd54f; font-size:12.5px; letter-spacing:3.5px; margin-bottom:5px; }
+  #oobvig { position:fixed; inset:0; z-index:7; pointer-events:none; opacity:0; transition:opacity .25s; background:radial-gradient(ellipse at center, rgba(200,10,10,0) 42%, rgba(205,15,15,.6) 100%); }
+  .in-cine #crosshair { display:none !important; }
+  #oob { position:fixed; top:23vh; left:50%; transform:translateX(-50%); z-index:8; display:none; color:#ff5347; font-size:22px; letter-spacing:3px; font-weight:700; text-transform:uppercase; text-shadow:0 2px 10px rgba(0,0,0,.9); white-space:nowrap; }
+  #letterbox-top { top:0; }
+  #letterbox-bottom { bottom:0; }
+
+  /* The home overlay goes translucent: the temple diorama behind
+     it IS the art now — just enough shade to keep the text readable. */
+  #start-overlay { background:linear-gradient(rgba(6,6,4,.34), rgba(6,6,4,.52)); }
+  #start-overlay h1, #start-overlay p { text-shadow:0 2px 10px rgba(0,0,0,.9); }
+  .map-row { display:flex; gap:10px; margin:8px 0 2px; }
+  .map-btn { background:rgba(10,10,8,.55); color:#cfc8b8; border:1px solid rgba(216,178,92,.45); padding:8px 18px; font:600 13px/1 inherit; letter-spacing:.14em; cursor:pointer; border-radius:3px; }
+  .map-btn.active { background:rgba(216,178,92,.88); color:#171307; }
+
+  #end-overlay { display:none; }
+  #pause-overlay { display:none; }
+  #pause-hint { color:#ffd54f; display:none; }
+  #end-stats { font-size:22px; line-height:1.7; }
+</style>
+</head>
+<body>
+<div id="game-canvas"></div>
+<div id="letterbox-top" class="letterbox"></div>
+<div id="letterbox-bottom" class="letterbox"></div>
+<div id="fade"></div>
+<div id="titlecard"><div class="tc-chap"></div><div class="tc-name"></div></div>
+<div id="damage-flash"></div>
+<div id="low-health"></div>
+<div id="suppressed"></div>
+<div id="dmg-dir"></div>
+<div id="vignette"></div>
+<div id="grain"></div>
+<div id="scope-vignette"></div>
+<div id="scope-lens"><div id="scope-reticle"><div class="mil-h"></div><div class="mil-v"></div><span class="mil-num m3">30</span><span class="mil-num m2">20</span><span class="mil-num m1">10</span><span class="mil-num p1">10</span><span class="mil-num p2">20</span><span class="mil-num p3">30</span></div></div>
+
+<div id="hud">
+  <div id="crosshair">
+    <span class="tick l"></span><span class="tick r"></span>
+    <span class="tick t"></span><span class="tick b"></span>
+    <span class="corner tl"></span><span class="corner tr"></span>
+    <span class="corner bl"></span><span class="corner br"></span>
+  </div>
+  <div id="hitmarker">+</div>
+  <div id="score-popups"></div>
+  <div id="status">controller: <span class="wait" id="controller-status">waiting…</span></div>
+  <div id="top-center">
+    <div id="timer">5:00</div>
+    <div id="countdown"></div>
+    <div id="score">SCORE 0 &nbsp;·&nbsp; KILLS 0</div>
+  </div>
+  <div id="compass"><div id="compass-strip"></div></div>
+  <div id="compass-deg">000° N</div>
+  <canvas id="minimap" width="148" height="148"></canvas>
+  <div id="objective"></div>
+  <div id="subtitle"></div>
+  <div id="oob"></div>
+  <div id="oobvig"></div>
+  <div id="killfeed"></div>
+  <div id="health-wrap">
+    <div id="health-label">HEALTH</div>
+    <div id="shield-wrap"><div id="shield-bar"></div></div>
+    <div id="health-bar-bg"><div id="health-bar"></div></div>
+    <div id="stamina-wrap"><div id="stamina-bar"></div></div>
+  </div>
+  <div id="bottom-right">
+    <div id="reload-hint"></div>
+    <div id="ammo">30</div>
+    <div id="ammo-label">RIFLE &nbsp;·&nbsp; T SWAP · Q SCOPE · C KNIFE · R RELOAD</div>
+  </div>
+</div>
+
+<div class="overlay" id="start-overlay">
+  <h1>THE LONG WAY HOME</h1>
+  <p class="subtitle">Training Mode</p>
+  <div class="map-row">
+    <button class="map-btn active" id="map-training-btn" data-map="training">TRAINING</button>
+    <button class="map-btn" id="map-temple-btn" data-map="temple">TEMPLE · PROLOGUE</button>
+  </div>
+  <div class="map-row">
+    <button class="map-btn active" id="mode-botmatch-btn">BOT MATCH</button>
+    <button class="map-btn" id="mode-practice-btn">TARGET PRACTICE</button>
+  </div>
+  <p>Open <code>/controller.html</code> on your phone (URL is printed in the server terminal) —
+     gyro to aim, joystick to move, big red button to shoot.</p>
+  <p>Or play right here: click <b>PLAY</b>, then mouse to aim, <b>WASD</b> move, <b>click</b> shoot,
+     <b>hold right mouse</b> aim down sights, <b>Ctrl</b> (hold) crouch, <b>T</b> swap rifle/pistol,
+     <b>C</b> knife, <b>R</b> reload, <b>Space</b> jump. <b>Shift</b> (hold) sprint — release and
+     re-press it mid-sprint for <b>tac-sprint</b>, and tap <b>Ctrl</b> while sprinting to <b>slide</b>
+     (jump or re-press Shift mid-slide to slide-cancel). <b>Esc</b> pauses.</p>
+  <p>Headshots = instant kill. Round is 5 minutes. Good hunting.</p>
+  <button id="start-btn">PLAY</button>
+</div>
+
+<div class="overlay" id="pause-overlay">
+  <h1>PAUSED</h1>
+  <p id="pause-hint">The browser is still cooling down from Esc — click RESUME once more.</p>
+  <button id="resume-btn">RESUME</button>
+  <button id="pause-home-btn" class="ghost-btn">HOME</button>
+</div>
+
+<div class="overlay" id="end-overlay">
+  <h1 id="end-title">TIME UP</h1>
+  <div id="end-stats"></div>
+  <button id="restart-btn">PLAY AGAIN</button>
+  <button id="end-home-btn" class="ghost-btn">HOME</button>
+</div>
+
+<script type="module" src="game.js"></script>
+</body>
+</html>

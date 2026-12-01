@@ -1,0 +1,12 @@
+# Node
+node_modules/
+
+# Secrets
+.env
+*token*
+*secret*
+
+# General
+.DS_Store
+*.zip
+*.log

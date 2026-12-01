@@ -1,0 +1,1 @@
+{"dependencies":{"ws":"^8.17.1"},"description":"Browser FPS with your phone as the controller (gyro aim + touch joystick).","main":"server.js","name":"phone-fps","scripts":{"start":"node server.js"},"version":"1.0.0"}
